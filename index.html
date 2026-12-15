@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Sign in</title>
+<style>
+:root{--bg:#fbfaff;--panel:#ffffff;--ink:#1b1830;--muted:#5d5878;--line:#e3dff2;--accent:#5b2be0;--accent-ink:#ffffff;--bad:#a3182b;--bad-bg:#ffe0e4}
+@media (prefers-color-scheme: dark){:root{--bg:#13111c;--panel:#1b1828;--ink:#ebe8f7;--muted:#a59fc2;--line:#302b45;--accent:#a68bff;--accent-ink:#13111c;--bad:#ff8a98;--bad-bg:#3e1620}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;padding:24px}
+.card{width:100%;max-width:380px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:30px 28px;box-shadow:0 10px 40px rgba(30,15,80,.08)}
+h1{font-size:22px;margin:0 0 4px}
+p.sub{margin:0 0 22px;color:var(--muted);font-size:14px}
+label{display:block;font-weight:600;font-size:13px;margin-bottom:6px}
+input{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+input:focus{outline:2px solid var(--accent);outline-offset:1px}
+button{margin-top:16px;width:100%;font:inherit;font-weight:600;padding:10px 12px;border:0;border-radius:8px;background:var(--accent);color:var(--accent-ink);cursor:pointer}
+button[disabled]{opacity:.6;cursor:progress}
+.msg{margin-top:14px;font-size:13.5px;min-height:20px}
+.msg.err{color:var(--bad);background:var(--bad-bg);padding:8px 10px;border-radius:8px}
+.foot{margin-top:18px;color:var(--muted);font-size:12px}
+</style>
+<script src="crypto-core.js"></script>
+<script src="keyring.js"></script>
+</head>
+<body>
+<main class="card" id="pie-login">
+  <h1>PIE Tracker</h1>
+  <p class="sub">This site is encrypted. Enter the password to open it.</p>
+  <form id="form" autocomplete="on">
+    <input type="text" name="username" value="pie-tracker" autocomplete="username" hidden>
+    <label for="pw">Password</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button id="go" type="submit">Unlock</button>
+    <div class="msg" id="msg" role="status" aria-live="polite"></div>
+  </form>
+  <p class="foot">You stay signed in for 2 hours, or until you close the browser or log out.</p>
+</main>
+<script>
+(function () {
+  "use strict";
+  var KEY = "pie-tracker-master", BOOT = "pie-tracker-boot";
+  var SESSION_MS = 2 * 60 * 60 * 1000;   // a login lasts 2 hours (and ends earlier if the browser closes)
+  var form = document.getElementById("form"), pw = document.getElementById("pw"), go = document.getElementById("go"), msg = document.getElementById("msg");
+  var base = new URL(".", location.href).href;
+  function say(t, err) { msg.textContent = t; msg.className = "msg" + (err ? " err" : ""); }
+  function busy(b, t) { go.disabled = b; pw.disabled = b; if (t) say(t); }
+  function target() {
+    var next = new URLSearchParams(location.search).get("next");
+    if (next && !/^[a-z]+:|^\/\//i.test(next)) return base + next.replace(/^\/+/, "");
+    return base + location.hash;
+  }
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) {
+    busy(true);
+    say("This browser cannot open the site: it blocks service workers (a private window in some browsers does this). Use a normal window in Chrome, Edge, Safari or Firefox.", true);
+    return;
+  }
+  var swError = "This browser could not start the site's decryption worker. Use a normal (not private) window in Chrome, Edge, Safari or Firefox.";
+  var reg = navigator.serviceWorker.register("sw.js", { scope: "./" });
+  reg.catch(function () { busy(true); say(swError, true); });
+
+  async function controlled() {
+    await Promise.race([
+      reg.then(function () { return navigator.serviceWorker.ready; }),
+      new Promise(function (_, reject) { setTimeout(function () { reject(new Error("sw timeout")); }, 10000); }),
+    ]);
+    if (navigator.serviceWorker.controller) return;
+    await new Promise(function (resolve) {
+      navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
+      setTimeout(resolve, 3000);
+    });
+  }
+  async function handOver(session) {
+    await controlled();
+    var r = await reg;
+    var sw = navigator.serviceWorker.controller || r.active;
+    var ok = await new Promise(function (resolve) {
+      var ch = new MessageChannel();
+      ch.port1.onmessage = function (e) { resolve(e.data === true); };
+      sw.postMessage({ pie: "key", session: session }, [ch.port2]);
+      setTimeout(function () { resolve(false); }, 8000);
+    });
+    if (!ok) throw new Error("handover");
+    sessionStorage.setItem(BOOT, String(Date.now()));
+    location.replace(target());
+  }
+
+  // Already unlocked in this tab (for example after the worker restarted): continue quietly.
+  // window.pieSession (keyring.js) returns the stored session only if it has not expired.
+  var saved = window.pieSession ? window.pieSession() : null;
+  if (!saved && /[?&]expired=1/.test(location.search)) say("Your session expired after 2 hours. Enter the password to continue.", true);
+  var lastBoot = +sessionStorage.getItem(BOOT) || 0;
+  if (saved && Date.now() - lastBoot > 5000) {
+    busy(true, "Unlocking...");
+    handOver(saved).catch(function () { sessionStorage.removeItem(KEY); busy(false); say("Please enter the password again.", true); });
+  } else if (saved) {
+    sessionStorage.removeItem(KEY);
+    say("The site could not be opened. Please enter the password again.", true);
+  }
+
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    busy(true, "Checking password...");
+    try {
+      var cfg = await fetch("config.json", { cache: "no-cache" }).then(function (r) { return r.json(); });
+      var master = await PieCrypto.masterFromPassword(pw.value, cfg.salt, cfg.iterations);
+      var keys = await PieCrypto.keysFromMaster(master);
+      if (!(await PieCrypto.verifyCheck(keys, cfg.check))) { busy(false); say("Wrong password.", true); pw.select(); return; }
+      var session = { m: PieCrypto.b64(master), exp: Date.now() + SESSION_MS };
+      sessionStorage.setItem(KEY, JSON.stringify(session));
+      busy(true, "Unlocking...");
+      await handOver(session);
+    } catch (err) {
+      busy(false);
+      say("Could not unlock the site. Reload the page and try again.", true);
+    }
+  });
+})();
+</script>
+</body>
+</html>
